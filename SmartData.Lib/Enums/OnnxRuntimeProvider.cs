@@ -5,5 +5,6 @@
         CUDA = 0,
         ROCm = 1,
         DirectML = 2,
+        WebGPU = 3,
     }
 }

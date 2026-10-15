@@ -1,10 +1,22 @@
+using Enums;
+
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
+
+using SmartData.Lib.Helpers;
 
 namespace SmartData.Lib.Services.MachineLearning.Florence2;
 
 internal sealed class Florence2ModelRunner : IDisposable
 {
+    private static readonly OnnxRuntimeProvider[] _executionProviders =
+    [
+        OnnxRuntimeProvider.CUDA,
+        OnnxRuntimeProvider.WebGPU,
+        OnnxRuntimeProvider.ROCm,
+        OnnxRuntimeProvider.DirectML
+    ];
+
     private readonly string _visionEncoderModelName = "florence2VisionEncoder.onnx";
     private readonly string _embedTokensModelName = "florence2EmbedTokens.onnx";
     private readonly string _encoderModelName = "florence2Encoder.onnx";
@@ -12,24 +24,85 @@ internal sealed class Florence2ModelRunner : IDisposable
 
     private readonly string _modelDirectory;
 
-    private readonly InferenceSession _visionEncoder;
-    private readonly InferenceSession _embedTokens;
-    private readonly InferenceSession _encoder;
-    private readonly InferenceSession _decoder;
+    private InferenceSession _visionEncoder = null!;
+    private InferenceSession _embedTokens = null!;
+    private InferenceSession _encoder = null!;
+    private InferenceSession _decoder = null!;
 
-    private readonly SessionOptions _sessionOptions;
+    private SessionOptions? _sessionOptions;
     private bool _useGPU = true;
 
     public Florence2ModelRunner(IOnnxModelPathProvider pathProvider)
     {
         _modelDirectory = pathProvider.OnnxModelDirectory;
-        _sessionOptions = CreateSessionOptions(_useGPU);
 
-        // Initialize sessions with model path
-        _visionEncoder = new InferenceSession(Path.Combine(_modelDirectory, _visionEncoderModelName), _sessionOptions);
-        _embedTokens = new InferenceSession(Path.Combine(_modelDirectory, _embedTokensModelName), _sessionOptions);
-        _encoder = new InferenceSession(Path.Combine(_modelDirectory, _encoderModelName), _sessionOptions);
-        _decoder = new InferenceSession(Path.Combine(_modelDirectory, _decoderModelName), _sessionOptions);
+        string visionEncoderPath = Path.Combine(_modelDirectory, _visionEncoderModelName);
+        string embedTokensPath = Path.Combine(_modelDirectory, _embedTokensModelName);
+        string encoderPath = Path.Combine(_modelDirectory, _encoderModelName);
+        string decoderPath = Path.Combine(_modelDirectory, _decoderModelName);
+
+        bool initialized = false;
+
+        if (_useGPU)
+        {
+            foreach (OnnxRuntimeProvider provider in _executionProviders)
+            {
+                SessionOptions sessionOptions = CreateSessionOptions();
+                if (TryAppendProvider(sessionOptions, provider))
+                {
+                    try
+                    {
+                        sessionOptions.ApplyConfiguration();
+                        _visionEncoder = new InferenceSession(visionEncoderPath, sessionOptions);
+                        _embedTokens = new InferenceSession(embedTokensPath, sessionOptions);
+                        _encoder = new InferenceSession(encoderPath, sessionOptions);
+                        _decoder = new InferenceSession(decoderPath, sessionOptions);
+                        _sessionOptions = sessionOptions;
+                        initialized = true;
+                        break;
+                    }
+                    catch (Exception)
+                    {
+                        _visionEncoder?.Dispose();
+                        _embedTokens?.Dispose();
+                        _encoder?.Dispose();
+                        _decoder?.Dispose();
+                        _visionEncoder = null!;
+                        _embedTokens = null!;
+                        _encoder = null!;
+                        _decoder = null!;
+                        sessionOptions.Dispose();
+                    }
+                }
+                else
+                {
+                    sessionOptions.Dispose();
+                }
+            }
+        }
+
+        if (!initialized)
+        {
+            SessionOptions cpuOptions = CreateSessionOptions();
+            try
+            {
+                cpuOptions.ApplyConfiguration();
+                _visionEncoder = new InferenceSession(visionEncoderPath, cpuOptions);
+                _embedTokens = new InferenceSession(embedTokensPath, cpuOptions);
+                _encoder = new InferenceSession(encoderPath, cpuOptions);
+                _decoder = new InferenceSession(decoderPath, cpuOptions);
+                _sessionOptions = cpuOptions;
+            }
+            catch
+            {
+                _visionEncoder?.Dispose();
+                _embedTokens?.Dispose();
+                _encoder?.Dispose();
+                _decoder?.Dispose();
+                cpuOptions.Dispose();
+                throw;
+            }
+        }
     }
 
     /// <summary>
@@ -272,45 +345,44 @@ internal sealed class Florence2ModelRunner : IDisposable
     }
 
     /// <summary>
-    /// Creates ONNX session options with CPU or GPU execution providers.
+    /// Creates ONNX session options with default performance settings.
     /// </summary>
-    /// <param name="useGPU">True to attempt using GPU execution providers.</param>
     /// <returns>A configured <see cref="SessionOptions"/> instance.</returns>
-    private SessionOptions CreateSessionOptions(bool useGPU)
+    private static SessionOptions CreateSessionOptions()
     {
-        int[] gpuIdsToTry = { 0, 1 };
-
         SessionOptions sessionOptions = new SessionOptions();
         sessionOptions.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
         sessionOptions.IntraOpNumThreads = 1;
         sessionOptions.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
         sessionOptions.EnableMemoryPattern = false;
         sessionOptions.EnableCpuMemArena = true;
-
-        if (_useGPU)
-        {
-            try
-            {
-                sessionOptions.AppendExecutionProvider_CUDA(0);
-            }
-            catch (Exception) { /* CUDA Failed */ }
-
-            try
-            {
-                sessionOptions.AppendExecutionProvider_ROCm(0);
-            }
-            catch (Exception) { /* ROCm Failed */ }
-
-            try
-            {
-                sessionOptions.AppendExecutionProvider_DML(0);
-            }
-            catch (Exception) { /* DML Failed */ }
-        }
-
-        sessionOptions.ApplyConfiguration();
-
         return sessionOptions;
+    }
+
+    private static bool TryAppendProvider(SessionOptions options, OnnxRuntimeProvider provider)
+    {
+        try
+        {
+            switch (provider)
+            {
+                case OnnxRuntimeProvider.CUDA:
+                    options.AppendExecutionProvider_CUDA(0);
+                    break;
+                case OnnxRuntimeProvider.WebGPU:
+                    return WebGpuExecutionProviderHelper.TryAppendWebGpu(options);
+                case OnnxRuntimeProvider.ROCm:
+                    options.AppendExecutionProvider_ROCm(0);
+                    break;
+                case OnnxRuntimeProvider.DirectML:
+                    options.AppendExecutionProvider_DML(0);
+                    break;
+            }
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>

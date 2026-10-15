@@ -2,6 +2,8 @@
 
 using Microsoft.ML.OnnxRuntime;
 
+using SmartData.Lib.Helpers;
+
 namespace SmartData.Lib.Services.Base
 {
     public abstract class BaseAIConsumer<TInput, TOutput> : CancellableServiceBase
@@ -10,12 +12,13 @@ namespace SmartData.Lib.Services.Base
     {
         protected InferenceSession _session;
 
-        private readonly List<OnnxRuntimeProvider> _executionProviders = new List<OnnxRuntimeProvider>()
-        {
+        private static readonly OnnxRuntimeProvider[] _executionProviders =
+        [
             OnnxRuntimeProvider.CUDA,
+            OnnxRuntimeProvider.WebGPU,
             OnnxRuntimeProvider.ROCm,
             OnnxRuntimeProvider.DirectML
-        };
+        ];
 
         private readonly SemaphoreSlim _loadModelSemaphore = new SemaphoreSlim(1, 1);
 
@@ -57,7 +60,7 @@ namespace SmartData.Lib.Services.Base
         /// </summary>
         protected virtual async Task LoadModelAsync()
         {
-            await _loadModelSemaphore.WaitAsync();
+            await _loadModelSemaphore.WaitAsync().ConfigureAwait(false);
             try
             {
                 if (IsModelLoaded)
@@ -67,24 +70,45 @@ namespace SmartData.Lib.Services.Base
 
                 ResetState();
 
-                SessionOptions sessionOptions = new SessionOptions()
-                {
-                    GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
-                    IntraOpNumThreads = 1,
-                    ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
-                    EnableMemoryPattern = false
-                };
-
+                bool sessionCreated = false;
                 foreach (OnnxRuntimeProvider provider in _executionProviders)
                 {
+                    SessionOptions sessionOptions = CreateSessionOptions();
                     if (TryAppendProvider(sessionOptions, provider))
                     {
-                        break;
+                        try
+                        {
+                            sessionOptions.ApplyConfiguration();
+                            _session = await Task.Run(() => new InferenceSession(ModelPath, sessionOptions)).ConfigureAwait(false);
+                            sessionCreated = true;
+                            break;
+                        }
+                        catch (Exception)
+                        {
+                            sessionOptions.Dispose();
+                        }
+                    }
+                    else
+                    {
+                        sessionOptions.Dispose();
                     }
                 }
 
-                sessionOptions.ApplyConfiguration();
-                _session = await Task.Run(() => new InferenceSession(ModelPath, sessionOptions));
+                if (!sessionCreated)
+                {
+                    SessionOptions cpuOptions = CreateSessionOptions();
+                    try
+                    {
+                        cpuOptions.ApplyConfiguration();
+                        _session = await Task.Run(() => new InferenceSession(ModelPath, cpuOptions)).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        cpuOptions.Dispose();
+                        throw;
+                    }
+                }
+
                 IsModelLoaded = true;
             }
             catch (Exception exception)
@@ -97,6 +121,17 @@ namespace SmartData.Lib.Services.Base
             {
                 _loadModelSemaphore.Release();
             }
+        }
+
+        private static SessionOptions CreateSessionOptions()
+        {
+            return new SessionOptions()
+            {
+                GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
+                IntraOpNumThreads = 1,
+                ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
+                EnableMemoryPattern = false
+            };
         }
 
         /// <summary>
@@ -114,6 +149,8 @@ namespace SmartData.Lib.Services.Base
                     case OnnxRuntimeProvider.CUDA:
                         options.AppendExecutionProvider_CUDA();
                         break;
+                    case OnnxRuntimeProvider.WebGPU:
+                        return WebGpuExecutionProviderHelper.TryAppendWebGpu(options);
                     case OnnxRuntimeProvider.ROCm:
                         options.AppendExecutionProvider_ROCm();
                         break;
