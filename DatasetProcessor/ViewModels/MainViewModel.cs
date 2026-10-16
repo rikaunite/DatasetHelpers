@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 using DatasetProcessor.src.Enums;
+using DatasetProcessor.src.Helpers;
 using DatasetProcessor.Views;
 
 using Interfaces;
@@ -38,6 +39,8 @@ public partial class MainViewModel : BaseViewModel
 
     [ObservableProperty]
     private string _pageName;
+
+    public string WindowTitle => AppVersionHelper.Title;
 
     public string LatestLogMessage
     {
