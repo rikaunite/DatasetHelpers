@@ -18,9 +18,17 @@ namespace SmartData.Lib.Services
         private bool _isDownloading = false;
         public bool IsDownloading => _isDownloading;
 
-        public ModelManagerService()
+        public ModelManagerService() : this(GetModelsFolder())
         {
-            _modelsFolder = GetModelsFolder();
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="ModelManagerService"/> class using the specified models folder.
+        /// </summary>
+        /// <param name="modelsFolder">The directory path where model files are stored.</param>
+        public ModelManagerService(string modelsFolder)
+        {
+            _modelsFolder = modelsFolder;
             Directory.CreateDirectory(_modelsFolder);
         }
 
@@ -62,7 +70,7 @@ namespace SmartData.Lib.Services
         /// </summary>
         public async Task DownloadModelFileAsync(AvailableModels model)
         {
-            string modelsFolder = GetModelsFolder();
+            string modelsFolder = _modelsFolder;
 
             if (!Directory.Exists(modelsFolder))
             {

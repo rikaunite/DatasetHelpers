@@ -56,9 +56,18 @@ jobs:
           -o ./publish/${{ matrix.rid }}
           ${{ steps.ver.outputs.arg }}
 
+      - name: Publish CLI (${{ matrix.rid }})
+        run: >
+          dotnet publish DatasetProcessorCli/DatasetProcessorCli.csproj
+          -c Release
+          -r ${{ matrix.rid }}
+          --self-contained false
+          -o ./publish/${{ matrix.rid }}
+          ${{ steps.ver.outputs.arg }}
+
       - name: Set Linux executable permissions
         if: runner.os == 'Linux'
-        run: chmod +x ./publish/${{ matrix.rid }}/DatasetProcessorDesktop
+        run: chmod +x ./publish/${{ matrix.rid }}/DatasetProcessorDesktop ./publish/${{ matrix.rid }}/DatasetProcessorCli
 
       - name: Upload packaged binaries
         uses: actions/upload-artifact@v4
